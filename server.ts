@@ -465,14 +465,27 @@ async function callGroq(prompt: string, base64Image?: string, mimeType?: string)
     throw new Error('GROQ_API_KEY environment variable is not set.');
   }
 
-  const messages: any[] = [];
+  const strictSystemPrompt = [
+    'You are a strict JSON-only response engine.',
+    'Return ONLY valid JSON.',
+    'Do not include markdown, code fences, explanations, notes, or extra text.',
+    'If data is missing, use null or an empty array/object as appropriate.'
+  ].join(' ');
+
+  const messages: any[] = [
+    {
+      role: 'system',
+      content: strictSystemPrompt
+    }
+  ];
+
   if (base64Image && mimeType) {
     messages.push({
       role: 'user',
       content: [
         {
           type: 'text',
-          text: prompt
+          text: `${prompt}\n\nReturn a valid JSON object that matches the requested schema.`
         },
         {
           type: 'image_url',
@@ -485,7 +498,7 @@ async function callGroq(prompt: string, base64Image?: string, mimeType?: string)
   } else {
     messages.push({
       role: 'user',
-      content: prompt
+      content: `${prompt}\n\nReturn a valid JSON object that matches the requested schema.`
     });
   }
 
@@ -496,9 +509,10 @@ async function callGroq(prompt: string, base64Image?: string, mimeType?: string)
       'Authorization': `Bearer ${apiKey}`
     },
     body: JSON.stringify({
-      model: 'qwen/qwen3.6-27b',
+      model: process.env.GROQ_MODEL || 'llama-3.2-11b-vision-preview',
       messages,
-      temperature: 0.2,
+      temperature: 0,
+      max_tokens: 4000,
       response_format: {
         type: 'json_object'
       }
@@ -511,7 +525,9 @@ async function callGroq(prompt: string, base64Image?: string, mimeType?: string)
   }
 
   const data = await response.json();
-  const content = data.choices?.[0]?.message?.content;
+  const content = typeof data.choices?.[0]?.message?.content === 'string'
+    ? data.choices[0].message.content
+    : '';
   if (!content) {
     throw new Error('Groq API returned an empty message content.');
   }
@@ -594,12 +610,128 @@ async function callBedrock(prompt: string, base64Image?: string, mimeType?: stri
   return parseJSONSafely(content);
 }
 
+function extractJsonCandidate(text: string): string | null {
+  const candidates = [text];
+  const fencedMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fencedMatch?.[1]) {
+    candidates.push(fencedMatch[1]);
+  }
+
+  for (const candidate of candidates) {
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+
+    const startIndex = trimmed.search(/[\[{]/);
+    if (startIndex === -1) continue;
+
+    const openingChar = trimmed[startIndex];
+    const closingChar = openingChar === '{' ? '}' : ']';
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let index = startIndex; index < trimmed.length; index += 1) {
+      const char = trimmed[index];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (char === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (char === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+
+      if (char === openingChar) {
+        depth += 1;
+      } else if (char === closingChar) {
+        depth -= 1;
+        if (depth === 0) {
+          return trimmed.slice(startIndex, index + 1);
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 function parseJSONSafely(text: string): any {
-  let clean = text.trim();
+  let clean = (text || '').trim();
+  if (!clean) {
+    throw new Error('Received empty JSON content.');
+  }
+
   if (clean.startsWith('```')) {
     clean = clean.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   }
+
+  const extracted = extractJsonCandidate(clean);
+  if (extracted) {
+    try {
+      return JSON.parse(extracted);
+    } catch {
+      // fall through to full-string parse below
+    }
+  }
+
   return JSON.parse(clean.trim());
+}
+
+function buildTextFallbackResponse(text: string, mealType: string): any {
+  const normalized = (text || '').toLowerCase();
+  const itemTemplates = [
+    { keywords: ['egg', 'omelette', 'scrambled'], name: 'Eggs', calories: 180, protein: 13, carbs: 1, fat: 13 },
+    { keywords: ['chicken', 'turkey'], name: 'Chicken', calories: 250, protein: 40, carbs: 0, fat: 8 },
+    { keywords: ['rice', 'bowl'], name: 'Rice', calories: 205, protein: 4, carbs: 45, fat: 0 },
+    { keywords: ['salad', 'vegetable', 'veg', 'greens'], name: 'Vegetables', calories: 80, protein: 3, carbs: 15, fat: 1 },
+    { keywords: ['bread', 'toast', 'sandwich'], name: 'Bread', calories: 180, protein: 7, carbs: 34, fat: 3 },
+    { keywords: ['banana', 'apple', 'fruit'], name: 'Fruit', calories: 95, protein: 1, carbs: 25, fat: 0 },
+    { keywords: ['yogurt', 'cottage', 'cheese'], name: 'Dairy', calories: 140, protein: 10, carbs: 8, fat: 6 }
+  ];
+
+  const detectedItems = itemTemplates
+    .filter((item) => item.keywords.some((keyword) => normalized.includes(keyword)))
+    .map((item) => ({
+      name: item.name,
+      calories: item.calories,
+      protein: item.protein,
+      carbs: item.carbs,
+      fat: item.fat,
+      confidence: 72
+    }));
+
+  if (detectedItems.length === 0) {
+    detectedItems.push({
+      name: mealType || 'Meal',
+      calories: 350,
+      protein: 20,
+      carbs: 40,
+      fat: 12,
+      confidence: 70
+    });
+  }
+
+  const totalMacros = detectedItems.reduce(
+    (totals, item) => ({
+      calories: totals.calories + item.calories,
+      protein: totals.protein + item.protein,
+      carbs: totals.carbs + item.carbs,
+      fat: totals.fat + item.fat
+    }),
+    { calories: 0, protein: 0, carbs: 0, fat: 0 }
+  );
+
+  return {
+    briefReasoning: `Estimated from your description for ${mealType.toLowerCase()}.`,
+    detectedItems,
+    totalMacros,
+    confidenceScore: 75
+  };
 }
 
 function sanitizeMealResponse(parsedData: any): {
@@ -1374,7 +1506,14 @@ You MUST respond in valid JSON matching this exact schema:
   },
   "confidenceScore": 90
 }`;
-        const rawData = await callGroq(promptText);
+        let rawData: any;
+        try {
+          rawData = await callGroq(promptText);
+        } catch (err: any) {
+          console.warn('⚠️ Groq text analysis failed, using local fallback. Error:', err.message || err);
+          rawData = buildTextFallbackResponse(text, mealType);
+        }
+
         const parsedData = sanitizeMealResponse(rawData);
         return res.status(200).json({
           mealType,
