@@ -883,13 +883,14 @@ async function getReqUserEmail(req: express.Request): Promise<string> {
     if (auth && auth.userId) {
       const user = await clerkClient.users.getUser(auth.userId);
       if (user && user.primaryEmailAddress) {
-        return user.primaryEmailAddress.emailAddress;
+        return user.primaryEmailAddress.emailAddress.toLowerCase().trim();
       }
     }
   } catch (err) {
     console.error('Error fetching Clerk user details:', err);
   }
-  return (req.headers['x-user-email'] as string) || 'dkuarya@gmail.com';
+  const fallback = (req.headers['x-user-email'] as string) || 'dkuarya@gmail.com';
+  return fallback.toLowerCase().trim();
 }
 
 // API Status Details
