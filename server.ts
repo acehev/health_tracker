@@ -101,7 +101,7 @@ async function initDatabase() {
       await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
       console.log('🟢 Successfully connected to MongoDB Atlas!');
       useMongo = true;
-      
+
       UserModel = mongoose.model('User', UserSchema);
       MealLogModel = mongoose.model('MealLog', MealLogSchema);
       WaterLogModel = mongoose.model('WaterLog', WaterLogSchema);
@@ -511,7 +511,7 @@ async function callGroq(prompt: string, base64Image?: string, mimeType?: string)
       'Authorization': `Bearer ${apiKey}`
     },
     body: JSON.stringify({
-      model: process.env.GROQ_MODEL || 'llama-3.2-11b-vision-preview',
+      model: process.env.GROQ_MODEL || 'qwen/qwen3.6-27b',
       messages,
       temperature: 0,
       max_tokens: 4000,
@@ -755,7 +755,7 @@ function sanitizeMealResponse(parsedData: any): {
   confidenceScore: number;
 } {
   const data = parsedData || {};
-  
+
   // Extract brief reasoning
   const briefReasoning = data.briefReasoning || data.brief_reasoning || data.reasoning || 'Successfully analyzed meal';
 
@@ -923,7 +923,7 @@ app.put('/api/user', async (req, res) => {
   try {
     const email = await getReqUserEmail(req);
     const { name, goals, height, currentWeight, targetWeight, gender, age, activityLevel, objective, isPremium, razorpayPaymentId, mealPlan, stepGoal, dailySteps } = req.body;
-    
+
     const extraFields: any = {};
     if (height !== undefined) extraFields.height = Number(height);
     if (currentWeight !== undefined) extraFields.currentWeight = Number(currentWeight);
@@ -950,7 +950,7 @@ app.post('/api/premium/verify', async (req, res) => {
   try {
     const email = await getReqUserEmail(req);
     const { razorpayPaymentId } = req.body;
-    
+
     if (!razorpayPaymentId) {
       return res.status(400).json({ error: 'razorpayPaymentId is required for premium validation.' });
     }
@@ -1175,7 +1175,7 @@ app.post('/api/meals/manual', async (req, res) => {
     const loggedAtTime = loggedAt || new Date().toISOString();
     const addedMeal = await dbAddMeal({
       mealType,
-      photoUrl: photoUrl || '', 
+      photoUrl: photoUrl || '',
       briefReasoning: briefReasoning || 'Manually logged meal',
       totalMacros,
       items: items || [{
@@ -1199,7 +1199,7 @@ app.post('/api/meals/scan', async (req, res) => {
   try {
     const { image, mimeType, mealType } = req.body;
     if (!image || !mimeType || !mealType) {
-       return res.status(400).json({ error: 'image, mimeType, and mealType are required.' });
+      return res.status(400).json({ error: 'image, mimeType, and mealType are required.' });
     }
 
     const hasGeminiKey = !!process.env.GEMINI_API_KEY;
@@ -1248,7 +1248,7 @@ Be realistic with your estimations based on typical plates. Always respond in va
 
         const parsedData = JSON.parse(resultText.trim());
         const photoUrl = `data:${mimeType};base64,${image}`;
-        
+
         return res.status(200).json({
           mealType,
           photoUrl,
@@ -1526,7 +1526,7 @@ app.get('/api/dashboard', async (req, res) => {
 
     let streak = 0;
     const checkDate = new Date();
-    
+
     // Check consecutive days starting today
     while (true) {
       const dateStr = checkDate.toISOString().substring(0, 10);
@@ -1626,7 +1626,7 @@ app.get('/api/export', async (req, res) => {
     // Meals section
     csvContent += '--- MEAL LOGS ---\n';
     csvContent += 'ID,Date,Meal Type,Total Calories (kcal),Protein (g),Carbs (g),Fat (g),Brief Description,Food Items List\n';
-    
+
     meals.forEach(m => {
       const itemsStr = m.items.map((it: any) => `${it.name} (${it.calories}kcal)`).join('; ');
       csvContent += `"${m.id}","${m.loggedAt}","${m.mealType}",${m.totalMacros.calories},${m.totalMacros.protein},${m.totalMacros.carbs},${m.totalMacros.fat},"${m.briefReasoning.replace(/"/g, '""')}","${itemsStr.replace(/"/g, '""')}"\n`;

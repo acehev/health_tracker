@@ -78,7 +78,7 @@ An industry-grade, production-ready, intelligent wellness ecosystem designed to 
 - **Icons**: SVG-based vector layout via [Lucide React](https://lucide.dev/).
 - **Charts**: [Recharts](https://recharts.org/) for highly performant and accessible 7-day visual reporting.
 - **Backend Runtime**: [Express.js](https://expressjs.com/) on Node.js.
-- **AI Core**: Prioritizes **Groq API** (`llama-3.2-11b-vision-preview`) when `GROQ_API_KEY` is provided, or seamlessly falls back to **Google Gemini SDK** (`gemini-3.5-flash`) if `GEMINI_API_KEY` is active.
+- **AI Core**: Prioritizes **Groq API** (`llama-3.2-90b-vision-preview`) when `GROQ_API_KEY` is provided, or seamlessly falls back to **Google Gemini SDK** (`gemini-3.5-flash`) if `GEMINI_API_KEY` is active.
 - **Database Adapters**: Dual-mode hybrid engine supporting [Mongoose (MongoDB Atlas)](https://mongoosejs.com/) and [Local JSON Files](https://www.json.org/) with synchronous fallbacks.
 
 ---
@@ -131,7 +131,7 @@ HealthTracker is designed for high accessibility. If a MongoDB cloud database is
 Create a `.env` file in the root directory (using the structure defined in `.env.example`):
 
 ```env
-# Optional: Provide to run completions on Groq (Llama-3.2-11b-vision-preview).
+# Optional: Provide to run completions on Groq (Llama-3.2-90b-vision-preview).
 # This key is prioritized and active out-of-the-box in your container workspace!
 GROQ_API_KEY="your-groq-api-key"
 
