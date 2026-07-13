@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Apple,
+  ArrowRight,
   Droplet,
   Flame,
   Activity,
@@ -27,8 +28,15 @@ import {
   Lock,
   Shield,
   ChevronRight,
-  LogOut
+  LogOut,
+  Sun,
+  Moon,
+  TrendingUp,
+  Heart,
+  Award
 } from 'lucide-react';
+import anime from 'animejs';
+import { useUser, useAuth, useClerk, SignIn, SignUp } from '@clerk/clerk-react';
 
 // Theme Config: "Warm Mint Healthy"
 // Accent color: emerald-500, dark-slate: slate-800
@@ -125,6 +133,11 @@ const DEMO_MEALS = [
 ];
 
 export default function App() {
+  // Clerk authentication hooks
+  const { isLoaded: clerkLoaded, isSignedIn, user: clerkUser } = useUser();
+  const { getToken } = useAuth();
+  const clerk = useClerk();
+
   const [activeTab, setActiveTab] = useState<'dashboard' | 'scanner' | 'text-analysis' | 'analytics' | 'history' | 'settings'>('dashboard');
   const [dbStatus, setDbStatus] = useState({ database: 'loading', geminiActive: false, groqActive: false });
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
@@ -133,17 +146,14 @@ export default function App() {
   const [analyticsData, setAnalyticsData] = useState<AnalyticsDay[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
-  // Authentication states
-  const [userSession, setUserSession] = useState<any>(() => {
-    const saved = localStorage.getItem('health_user_session');
-    return saved ? JSON.parse(saved) : null;
+  // Dark / Light Theme
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem('ht_dark_mode');
+    return saved ? JSON.parse(saved) : false;
   });
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [authName, setAuthName] = useState('');
+
+  // Landing page section state (auth section now shows Clerk components)
   const [isSignUp, setIsSignUp] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authLoading, setAuthLoading] = useState(false);
   const [landingSection, setLandingSection] = useState<'home' | 'about' | 'auth'>('home');
 
   // AI Text Analyzer states
@@ -206,20 +216,83 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Apply dark mode to document root
   useEffect(() => {
-    if (userSession) {
-      fetchInitialData(userSession.email);
+    if (darkMode) {
+      document.documentElement.classList.add('dark');
     } else {
+      document.documentElement.classList.remove('dark');
+    }
+    localStorage.setItem('ht_dark_mode', JSON.stringify(darkMode));
+  }, [darkMode]);
+
+  // Scroll reveal via IntersectionObserver
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('revealed');
+          }
+        });
+      },
+      { threshold: 0.08, rootMargin: '0px 0px -30px 0px' }
+    );
+    const elements = document.querySelectorAll('.scroll-reveal, .scroll-reveal-left, .scroll-reveal-right');
+    elements.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  });
+
+  // Animate macro bars with anime.js when dashboard changes
+  useEffect(() => {
+    if (dashboard && activeTab === 'dashboard') {
+      setTimeout(() => {
+        const bars = document.querySelectorAll('.macro-bar-fill');
+        bars.forEach((bar) => {
+          const pct = (bar as HTMLElement).getAttribute('data-pct') || '0';
+          anime({
+            targets: bar,
+            width: pct + '%',
+            duration: 1200,
+            easing: 'easeOutExpo',
+          });
+        });
+      }, 100);
+    }
+  }, [dashboard, activeTab]);
+
+  // Helper: get auth headers with Clerk Bearer token
+  const getAuthHeaders = useCallback(async (includeContentType = false): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = {};
+    if (includeContentType) {
+      headers['Content-Type'] = 'application/json';
+    }
+    try {
+      const token = await getToken();
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+    } catch (e) {
+      console.warn('Failed to get Clerk token:', e);
+    }
+    return headers;
+  }, [getToken]);
+
+  // Load data when Clerk auth state changes
+  useEffect(() => {
+    if (clerkLoaded && isSignedIn) {
+      fetchInitialData();
+    } else if (clerkLoaded && !isSignedIn) {
       setLoading(false);
     }
-  }, [userSession]);
+  }, [clerkLoaded, isSignedIn]);
 
-  const fetchInitialData = async (userEmail = userSession?.email, retries = 5, delay = 1000) => {
-    if (!userEmail) return;
+  const fetchInitialData = async (retries = 5, delay = 1000) => {
+    if (!isSignedIn) return;
     setLoading(true);
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
-        const headers: any = { 'x-user-email': userEmail };
+        const headers = await getAuthHeaders();
         const [statusRes, dashboardRes, mealsRes, waterRes, analyticsRes] = await Promise.all([
           fetch('/api/status', { headers }),
           fetch('/api/dashboard', { headers }),
@@ -286,54 +359,16 @@ export default function App() {
   };
 
   const handleRefresh = async () => {
-    if (userSession?.email) {
-      await fetchInitialData(userSession.email);
-    }
+    await fetchInitialData();
   };
 
-  // Authentication handlers
-  const handleAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthLoading(true);
-
-    const url = isSignUp ? '/api/auth/signup' : '/api/auth/login';
-    const body: any = { email: authEmail, password: authPassword };
-    if (isSignUp) body.name = authName;
-
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Authentication failed');
-      }
-
-      // Success!
-      localStorage.setItem('health_user_session', JSON.stringify(data));
-      setUserSession(data);
-      await fetchInitialData(data.email);
-    } catch (err: any) {
-      setAuthError(err.message || 'An error occurred during authentication.');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem('health_user_session');
-    setUserSession(null);
+  // Clerk-based logout
+  const handleLogout = async () => {
+    await clerk.signOut();
     setDashboard(null);
     setMeals([]);
     setWaterLogs([]);
     setAnalyticsData([]);
-    setAuthEmail('');
-    setAuthPassword('');
-    setAuthName('');
     setLandingSection('home');
     setIsSignUp(false);
   };
@@ -348,10 +383,7 @@ export default function App() {
     setTextAnalysisError(null);
 
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
 
       const res = await fetch('/api/meals/analyze-text', {
         method: 'POST',
@@ -381,10 +413,7 @@ export default function App() {
     if (!textAnalysisResult) return;
     setSavingScan(true);
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
 
       const res = await fetch('/api/meals/manual', {
         method: 'POST',
@@ -419,10 +448,7 @@ export default function App() {
   const handleLogWater = async (amount: number) => {
     setLoggingWater(true);
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/water', {
         method: 'POST',
         headers,
@@ -441,10 +467,7 @@ export default function App() {
 
   const handleDeleteWater = async (id: string) => {
     try {
-      const headers: any = {};
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders();
       const res = await fetch(`/api/water/${id}`, { 
         method: 'DELETE',
         headers
@@ -464,10 +487,7 @@ export default function App() {
     if (!manualName) return;
 
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/meals/manual', {
         method: 'POST',
         headers,
@@ -550,10 +570,7 @@ export default function App() {
     setScanning(true);
     setScanError(null);
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
       const response = await fetch('/api/meals/scan', {
         method: 'POST',
         headers,
@@ -583,10 +600,7 @@ export default function App() {
     if (!scanResult) return;
     setSavingScan(true);
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/meals/manual', {
         method: 'POST',
         headers,
@@ -623,10 +637,7 @@ export default function App() {
 
   const handleDeleteMeal = async (id: string) => {
     try {
-      const headers: any = {};
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders();
       const res = await fetch(`/api/meals/${id}`, { 
         method: 'DELETE',
         headers
@@ -645,10 +656,7 @@ export default function App() {
     e.preventDefault();
     setSavingSettings(true);
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/user', {
         method: 'PUT',
         headers,
@@ -678,10 +686,7 @@ export default function App() {
   // Save/update full user fitness profile
   const handleSaveFitnessProfile = async (customFields: any) => {
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/user', {
         method: 'PUT',
         headers,
@@ -719,10 +724,7 @@ export default function App() {
   const handleGenerateMealPlan = async () => {
     setGeneratingMealPlan(true);
     try {
-      const headers: any = {};
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/meals/generate-plan', {
         method: 'POST',
         headers
@@ -745,10 +747,7 @@ export default function App() {
   // Complete the premium payment verification on the backend
   const handleCompletePremiumPayment = async (paymentId: string) => {
     try {
-      const headers: any = { 'Content-Type': 'application/json' };
-      if (userSession?.email) {
-        headers['x-user-email'] = userSession.email;
-      }
+      const headers = await getAuthHeaders(true);
       const res = await fetch('/api/premium/verify', {
         method: 'POST',
         headers,
@@ -784,15 +783,15 @@ export default function App() {
     return (
       <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans selection:bg-emerald-100 selection:text-emerald-900" id="landing_canvas">
         {/* LANDING NAVIGATION HEADER */}
-        <header className="bg-white/80 backdrop-blur-md border-b border-slate-100 sticky top-0 z-50 px-6 py-4 transition-all duration-300">
+        <header className="sticky top-0 z-50 px-6 py-4 transition-all duration-300 border-b" style={{ background: 'var(--navbar-bg)', backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)', borderColor: 'var(--border-secondary)' }}>
           <div className="max-w-7xl mx-auto flex items-center justify-between">
-            <div className="flex items-center space-x-2.5">
-              <div className="bg-emerald-500 text-white p-2 rounded-xl shadow-md shadow-emerald-500/15">
+            <div className="flex items-center space-x-2.5 btn-magnetic cursor-pointer" onClick={() => setLandingSection('home')}>
+              <div className="bg-gradient-to-br from-emerald-400 to-emerald-600 text-white p-2 rounded-xl shadow-md shadow-emerald-500/25">
                 <Apple className="w-5 h-5" />
               </div>
               <div>
-                <span className="text-xl font-black tracking-tight text-slate-900">HealthTracker</span>
-                <span className="text-[10px] text-emerald-600 font-bold ml-1.5 px-2 py-0.5 bg-emerald-50 rounded-full">AI 3.5</span>
+                <span className="text-xl font-black tracking-tight" style={{ color: 'var(--text-primary)' }}>HealthTracker</span>
+                <span className="text-[10px] text-emerald-500 font-bold ml-1.5 px-2 py-0.5 rounded-full border border-emerald-500/20" style={{ backgroundColor: 'var(--accent-light)' }}>AI 3.5</span>
               </div>
             </div>
 
@@ -858,82 +857,104 @@ export default function App() {
 
         {/* 1. TOUR HOME PAGE */}
         {landingSection === 'home' && (
-          <div className="flex-grow flex flex-col">
+          <div className="flex-grow flex flex-col relative">
+            {/* FLOATING SVG BACKGROUND ELEMENTS */}
+            <div className="absolute inset-0 overflow-hidden pointer-events-none -z-10">
+              <div className="absolute top-20 left-10 w-64 h-64 bg-emerald-500/10 rounded-full blur-3xl opacity-50" />
+              <div className="absolute top-40 right-10 w-96 h-96 bg-teal-500/10 rounded-full blur-3xl opacity-50" />
+              <svg className="absolute top-32 left-[10%] w-24 h-24 opacity-20 svg-float-1" viewBox="0 0 100 100" fill="none" stroke="var(--accent)" strokeWidth="2">
+                <circle cx="50" cy="50" r="40" strokeDasharray="5 5" />
+                <path d="M50 30 L50 70 M30 50 L70 50" />
+              </svg>
+              <svg className="absolute top-64 right-[15%] w-16 h-16 opacity-30 svg-float-2" viewBox="0 0 80 80">
+                <rect x="20" y="20" width="40" height="40" rx="8" stroke="var(--accent)" strokeWidth="3" fill="none" transform="rotate(45 40 40)"/>
+              </svg>
+              <svg className="absolute top-[40vh] left-[20%] w-12 h-12 opacity-30 svg-float-3" viewBox="0 0 50 50">
+                <path d="M25 0 L50 50 L0 50 Z" fill="var(--accent)" opacity="0.2"/>
+              </svg>
+            </div>
+
             {/* HERO SECTION */}
-            <section className="py-16 md:py-24 px-6 max-w-5xl mx-auto text-center space-y-6">
-              <div className="inline-flex items-center space-x-2 bg-emerald-50/80 border border-emerald-100/50 px-3.5 py-1.5 rounded-full text-xs text-emerald-800 font-bold mx-auto">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-500 animate-pulse" />
-                <span>AI-First Nutrition Analytics Engine</span>
+            <section className="py-20 md:py-32 px-6 max-w-5xl mx-auto text-center space-y-8 animate-fade-in-up">
+              <div className="inline-flex items-center space-x-2 border px-4 py-2 rounded-full text-xs font-bold mx-auto transition-colors" style={{ backgroundColor: 'var(--accent-light)', borderColor: 'var(--accent-glow)', color: 'var(--accent)' }}>
+                <Sparkles className="w-4 h-4 animate-pulse" />
+                <span>Next-Gen AI Nutrition Engine</span>
               </div>
-              <h1 className="text-4xl md:text-6xl font-black tracking-tight text-slate-900 leading-tight">
+              <h1 className="text-5xl md:text-7xl font-black tracking-tight leading-tight" style={{ color: 'var(--text-primary)' }}>
                 Intelligent Nutrition,<br />
-                <span className="bg-gradient-to-r from-emerald-600 to-teal-500 bg-clip-text text-transparent">Made Effortless.</span>
+                <span style={{ background: 'linear-gradient(to right, #10b981, #06b6d4)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', backgroundClip: 'text' }}>Made Effortless.</span>
               </h1>
-              <p className="text-slate-600 text-base md:text-lg max-w-2xl mx-auto leading-relaxed">
+              <p className="text-base md:text-xl max-w-3xl mx-auto leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 Log meals instantly. Snap a photo of your plate or write a fast plain-text description. Gemini 3.5 AI calculates ingredients, portion weights, and macros in milliseconds.
               </p>
-              <div className="pt-4 flex flex-wrap justify-center gap-4">
+              <div className="pt-6 flex flex-wrap justify-center gap-4">
                 <button
                   onClick={() => { setLandingSection('auth'); setIsSignUp(true); setAuthError(null); }}
-                  className="px-8 py-4 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl text-sm font-bold shadow-xl transition transform hover:-translate-y-0.5 cursor-pointer"
+                  className="px-10 py-4 text-white rounded-2xl text-sm font-black shadow-xl transition-all btn-magnetic cursor-pointer flex items-center gap-2"
+                  style={{ background: 'linear-gradient(135deg, #10b981 0%, #047857 100%)' }}
                 >
-                  Get Started for Free
+                  <span>Start Tracking for Free</span>
+                  <ChevronRight className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => setLandingSection('about')}
-                  className="px-8 py-4 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-2xl text-sm font-bold transition transform hover:-translate-y-0.5 cursor-pointer"
+                  className="px-10 py-4 border rounded-2xl text-sm font-black transition-all btn-magnetic cursor-pointer flex items-center gap-2"
+                  style={{ backgroundColor: 'var(--bg-tertiary)', borderColor: 'var(--border-primary)', color: 'var(--text-primary)' }}
                 >
-                  About the Project
+                  <Activity className="w-4 h-4 text-emerald-500" />
+                  <span>Explore the Tech</span>
                 </button>
               </div>
 
               {/* FLOATING FEATURES DECK */}
-              <div className="pt-16 grid grid-cols-1 md:grid-cols-4 gap-6 max-w-6xl mx-auto">
-                <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm text-left hover:-translate-y-1 transition duration-300">
-                  <div className="bg-emerald-50 text-emerald-600 p-2.5 rounded-xl inline-block mb-4">
-                    <Camera className="w-5 h-5" />
+              <div className="pt-20 grid grid-cols-1 md:grid-cols-4 gap-6 max-w-6xl mx-auto scroll-reveal">
+                <div className="p-6 rounded-3xl border shadow-lg text-left btn-magnetic transition-all duration-300 group" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }}>
+                  <div className="p-3 rounded-2xl inline-block mb-4 transition-transform group-hover:scale-110 group-hover:rotate-6 shadow-md" style={{ backgroundColor: 'var(--accent-light)', color: 'var(--accent)' }}>
+                    <Camera className="w-6 h-6" />
                   </div>
-                  <h3 className="font-bold text-slate-800 text-sm">📸 AI Plate Scanner</h3>
-                  <p className="text-slate-500 text-xs mt-2 leading-relaxed">Simply upload a picture of any meal. Gemini recognizes dishes and maps constituents instantly.</p>
+                  <h3 className="font-extrabold text-sm" style={{ color: 'var(--text-primary)' }}>📸 AI Plate Scanner</h3>
+                  <p className="text-xs mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>Simply upload a picture of any meal. Gemini recognizes dishes and maps constituents instantly.</p>
                 </div>
 
-                <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm text-left hover:-translate-y-1 transition duration-300">
-                  <div className="bg-emerald-50 text-emerald-600 p-2.5 rounded-xl inline-block mb-4">
-                    <Sparkles className="w-5 h-5" />
+                <div className="p-6 rounded-3xl border shadow-lg text-left btn-magnetic transition-all duration-300 group delay-100" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }}>
+                  <div className="p-3 rounded-2xl inline-block mb-4 transition-transform group-hover:scale-110 group-hover:-rotate-6 shadow-md" style={{ backgroundColor: 'rgba(59, 130, 246, 0.1)', color: '#3b82f6' }}>
+                    <Sparkles className="w-6 h-6" />
                   </div>
-                  <h3 className="font-bold text-slate-800 text-sm">💬 AI Quick Text Log</h3>
-                  <p className="text-slate-500 text-xs mt-2 leading-relaxed">Type "100g raw chana & eggs". Our natural-language parser extracts exact nutrition elements.</p>
+                  <h3 className="font-extrabold text-sm" style={{ color: 'var(--text-primary)' }}>💬 AI Quick Text Log</h3>
+                  <p className="text-xs mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>Type "100g raw chana & eggs". Our natural-language parser extracts exact nutrition elements.</p>
                 </div>
 
-                <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm text-left hover:-translate-y-1 transition duration-300">
-                  <div className="bg-blue-50 text-blue-600 p-2.5 rounded-xl inline-block mb-4">
-                    <Droplet className="w-5 h-5" />
+                <div className="p-6 rounded-3xl border shadow-lg text-left btn-magnetic transition-all duration-300 group delay-200" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }}>
+                  <div className="p-3 rounded-2xl inline-block mb-4 transition-transform group-hover:scale-110 group-hover:rotate-6 shadow-md" style={{ backgroundColor: 'rgba(14, 165, 233, 0.1)', color: '#0ea5e9' }}>
+                    <Droplet className="w-6 h-6" />
                   </div>
-                  <h3 className="font-bold text-slate-800 text-sm">💧 Fluid Companion</h3>
-                  <p className="text-slate-500 text-xs mt-2 leading-relaxed">Track daily hydration target levels with clean interactive preset cups and metric gauges.</p>
+                  <h3 className="font-extrabold text-sm" style={{ color: 'var(--text-primary)' }}>💧 Fluid Companion</h3>
+                  <p className="text-xs mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>Track daily hydration target levels with clean interactive preset cups and metric gauges.</p>
                 </div>
 
-                <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm text-left hover:-translate-y-1 transition duration-300">
-                  <div className="bg-emerald-50 text-emerald-600 p-2.5 rounded-xl inline-block mb-4">
-                    <BarChart2 className="w-5 h-5" />
+                <div className="p-6 rounded-3xl border shadow-lg text-left btn-magnetic transition-all duration-300 group delay-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }}>
+                  <div className="p-3 rounded-2xl inline-block mb-4 transition-transform group-hover:scale-110 group-hover:-rotate-6 shadow-md" style={{ backgroundColor: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b' }}>
+                    <BarChart2 className="w-6 h-6" />
                   </div>
-                  <h3 className="font-bold text-slate-800 text-sm">📈 Smart Analytics</h3>
-                  <p className="text-slate-500 text-xs mt-2 leading-relaxed">View clean 7-day progress bars and macro balances comparing your real logs to designated goals.</p>
+                  <h3 className="font-extrabold text-sm" style={{ color: 'var(--text-primary)' }}>📈 Smart Analytics</h3>
+                  <p className="text-xs mt-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>View clean 7-day progress bars and macro balances comparing your real logs to designated goals.</p>
                 </div>
               </div>
             </section>
 
             {/* INTERACTIVE AI PREVIEW (SIMULATOR) */}
-            <section className="bg-white border-y border-slate-100 py-16 px-6">
-              <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
-                <div className="md:col-span-5 space-y-4 text-left">
-                  <div className="text-emerald-600 font-bold text-xs uppercase tracking-wider">Try it yourself</div>
-                  <h2 className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight">AI Language Parser Simulator</h2>
-                  <p className="text-slate-600 text-xs leading-relaxed">
+            <section className="py-20 px-6 border-y scroll-reveal" style={{ backgroundColor: 'var(--bg-tertiary)', borderColor: 'var(--border-secondary)' }}>
+              <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-10 items-center">
+                <div className="md:col-span-5 space-y-5 text-left">
+                  <div className="font-extrabold text-xs uppercase tracking-widest flex items-center gap-2" style={{ color: 'var(--accent)' }}>
+                    <Zap className="w-4 h-4" /> Try it yourself
+                  </div>
+                  <h2 className="text-3xl md:text-4xl font-black tracking-tight" style={{ color: 'var(--text-primary)' }}>AI Language Parser Simulator</h2>
+                  <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     Experience the core text intelligence engine right here. We've built standard food profiles for quick demonstration. Click one to see how AI breaks down macros in real-time.
                   </p>
-                  <div className="space-y-2 pt-2">
-                    <div className="text-[10px] font-bold text-slate-400 uppercase">Click a quick sample food:</div>
+                  <div className="space-y-3 pt-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>Click a quick sample food:</div>
                     <div className="flex flex-wrap gap-2">
                       {['100 grams chana raw', '2 boiled eggs & a banana', 'Salmon fillet with brown rice'].map((sampleText) => (
                         <button
@@ -944,7 +965,8 @@ export default function App() {
                             setIsSignUp(true);
                             setAuthError('To experience full AI saves, register your free profile first!');
                           }}
-                          className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold text-slate-700 rounded-lg transition cursor-pointer"
+                          className="px-4 py-2 border text-xs font-bold rounded-xl transition-all btn-magnetic cursor-pointer"
+                          style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)', color: 'var(--text-primary)' }}
                         >
                           "{sampleText}"
                         </button>
@@ -953,26 +975,36 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="md:col-span-7 bg-slate-900 text-slate-100 p-6 rounded-3xl shadow-xl space-y-4 font-mono text-xs text-left">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="md:col-span-7 rounded-3xl shadow-2xl space-y-4 font-mono text-xs text-left overflow-hidden border border-slate-700 hover:border-slate-500 transition-colors" style={{ background: 'linear-gradient(180deg, #1e293b 0%, #0f172a 100%)' }}>
+                  <div className="flex items-center justify-between border-b border-slate-700/50 p-4 bg-slate-900/50">
                     <div className="flex items-center space-x-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                      <span className="w-2.5 h-2.5 rounded-full bg-yellow-500" />
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                      <span className="w-3 h-3 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.6)]" />
+                      <span className="w-3 h-3 rounded-full bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.6)]" />
+                      <span className="w-3 h-3 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]" />
                     </div>
-                    <span className="text-[10px] text-slate-500">Gemini Parsing Engine</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
+                      <Sparkles className="w-3 h-3 text-emerald-400" /> Gemini Parsing Engine
+                    </span>
                   </div>
-                  <div>
-                    <span className="text-emerald-400">user@healthtracker:~$</span> text-parse "100g raw chana"
-                  </div>
-                  <div className="text-slate-400 space-y-2 mt-2 text-[11px]">
-                    <p className="text-yellow-400 font-bold">✓ ingredient recognized: "Chana raw / Chickpeas"</p>
-                    <p>• Weight estimated: 100 grams</p>
-                    <p>• Energy: 364 kcal</p>
-                    <p>• Protein: 19g (High ratio)</p>
-                    <p>• Carbohydrates: 61g</p>
-                    <p>• Fat: 6g</p>
-                    <p className="text-emerald-400 mt-2 font-semibold">→ Result preview prepared. Option to save provided to authenticated diary.</p>
+                  <div className="p-6 pt-2">
+                    <div className="text-slate-300">
+                      <span className="text-emerald-400 font-bold">user@healthtracker:~$</span> text-parse "100g raw chana"
+                    </div>
+                    <div className="space-y-3 mt-4 text-[11px] font-medium text-slate-300 animate-fade-in-up delay-200">
+                      <p className="text-amber-300 font-bold flex items-center gap-2">
+                        <Check className="w-3.5 h-3.5" /> ingredient recognized: "Chana raw / Chickpeas"
+                      </p>
+                      <div className="pl-5 space-y-2 border-l border-slate-700 ml-1.5 mt-2">
+                        <p>• Weight estimated: <span className="text-white">100 grams</span></p>
+                        <p>• Energy: <span className="text-white">364 kcal</span></p>
+                        <p>• Protein: <span className="text-emerald-400">19g (High ratio)</span></p>
+                        <p>• Carbohydrates: <span className="text-amber-400">61g</span></p>
+                        <p>• Fat: <span className="text-rose-400">6g</span></p>
+                      </div>
+                      <p className="text-emerald-400 mt-4 font-bold flex items-center gap-2 bg-emerald-900/20 p-3 rounded-lg border border-emerald-900/50">
+                        <ArrowRight className="w-4 h-4" /> Result preview prepared. Option to save provided to authenticated diary.
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1112,7 +1144,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        if (userSession) {
+                        if (isSignedIn) {
                           setActiveTab('dashboard');
                         } else {
                           setLandingSection('auth');
@@ -1122,7 +1154,7 @@ export default function App() {
                       }}
                       className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition cursor-pointer text-center"
                     >
-                      {userSession ? 'Go to Dashboard' : 'Get Started for Free'}
+                      {isSignedIn ? 'Go to Dashboard' : 'Get Started for Free'}
                     </button>
                   </div>
 
@@ -1175,7 +1207,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        if (userSession) {
+                        if (isSignedIn) {
                           setShowPremiumModal(true);
                         } else {
                           setLandingSection('auth');
@@ -1185,7 +1217,7 @@ export default function App() {
                       }}
                       className="w-full py-3 bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs rounded-xl shadow-md shadow-emerald-500/20 transition cursor-pointer text-center"
                     >
-                      {userSession ? 'Upgrade to Pro Now' : 'Join Premium Pro'}
+                      {isSignedIn ? 'Upgrade to Pro Now' : 'Join Premium Pro'}
                     </button>
                   </div>
                 </div>
@@ -1326,89 +1358,8 @@ export default function App() {
         {/* 3. AUTHENTICATION (SIGN UP & LOGIN) */}
         {landingSection === 'auth' && (
           <section className="flex-grow flex items-center justify-center py-16 px-6 animate-fade-in">
-            <div className="max-w-md w-full bg-white border border-slate-200/80 rounded-3xl shadow-2xl p-8 space-y-6">
-              <div className="text-center space-y-2">
-                <div className="bg-emerald-50 text-emerald-500 p-2.5 rounded-2xl inline-block">
-                  <Apple className="w-6 h-6" />
-                </div>
-                <h2 className="text-2xl font-black text-slate-900 tracking-tight">
-                  {isSignUp ? 'Create your Profile' : 'Welcome Back'}
-                </h2>
-                <p className="text-slate-500 text-xs">
-                  {isSignUp ? 'Join HealthTracker to save your nutritional diary' : 'Log in to sync your active meals and logs'}
-                </p>
-              </div>
-
-              {authError && (
-                <div className="bg-rose-50 text-rose-700 p-3.5 rounded-2xl text-xs flex items-start space-x-2 border border-rose-100 text-left">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{authError}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleAuth} className="space-y-4 text-left">
-                {isSignUp && (
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1.5">First / Last Name</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. John Doe"
-                      value={authName}
-                      onChange={(e) => setAuthName(e.target.value)}
-                      className="w-full text-xs border border-slate-200 rounded-xl px-3.5 py-3 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1.5">Email Address</label>
-                  <input
-                    type="email"
-                    required
-                    placeholder="e.g. john@example.com"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    className="w-full text-xs border border-slate-200 rounded-xl px-3.5 py-3 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1.5">Account Password</label>
-                  <input
-                    type="password"
-                    required
-                    placeholder="••••••••"
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    className="w-full text-xs border border-slate-200 rounded-xl px-3.5 py-3 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-2 cursor-pointer"
-                >
-                  {authLoading ? (
-                    <>
-                      <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-white border-t-transparent" />
-                      <span>Securing connection...</span>
-                    </>
-                  ) : (
-                    <span>{isSignUp ? 'Create Profile' : 'Sign In to HealthTracker'}</span>
-                  )}
-                </button>
-              </form>
-
-              <div className="text-center pt-2">
-                <button
-                  onClick={() => { setIsSignUp(!isSignUp); setAuthError(null); }}
-                  className="text-xs text-emerald-600 hover:underline font-bold transition cursor-pointer"
-                >
-                  {isSignUp ? 'Already have an account? Sign In' : 'New to HealthTracker? Create Account'}
-                </button>
-              </div>
+            <div className="flex justify-center w-full">
+              {isSignUp ? <SignUp routing="hash" signInUrl="#signIn" /> : <SignIn routing="hash" signUpUrl="#signUp" />}
             </div>
           </section>
         )}
@@ -1429,16 +1380,48 @@ export default function App() {
     );
   };
 
-  if (!userSession) {
+  if (!clerkLoaded) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 transition-colors" style={{ backgroundColor: 'var(--bg-primary)' }}>
+        <div className="flex flex-col items-center space-y-6 animate-scale-in">
+          <div className="relative">
+            <div className="w-20 h-20 rounded-full border-4 border-emerald-500 border-t-transparent animate-spin" />
+            <div className="absolute inset-0 flex items-center justify-center">
+              <Activity className="w-8 h-8 text-emerald-500" />
+            </div>
+          </div>
+          <div className="text-center space-y-1">
+            <h2 className="text-lg font-black" style={{ color: 'var(--text-primary)' }}>HealthTracker<span className="text-emerald-500">AI</span></h2>
+            <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>Initializing...</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isSignedIn) {
     return renderLandingPage();
   }
 
   if (loading && !dashboard) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
-        <div className="flex flex-col items-center space-y-4">
-          <div className="animate-spin rounded-full h-12 w-12 border-4 border-emerald-500 border-t-transparent"></div>
-          <p className="text-slate-600 font-medium">Booting HealthTracker Engine...</p>
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 transition-colors" style={{ backgroundColor: 'var(--bg-primary)' }}>
+        <div className="flex flex-col items-center space-y-6 animate-scale-in">
+          <div className="relative">
+            <div className="w-20 h-20 rounded-full border-4 border-emerald-500 border-t-transparent animate-spin" />
+            <div className="absolute inset-0 flex items-center justify-center">
+              <Activity className="w-8 h-8 text-emerald-500" />
+            </div>
+          </div>
+          <div className="text-center space-y-1">
+            <h2 className="text-lg font-black" style={{ color: 'var(--text-primary)' }}>HealthTracker<span className="text-emerald-500">AI</span></h2>
+            <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>Loading your wellness data...</p>
+          </div>
+          <div className="flex gap-1.5">
+            {[0,1,2].map(i => (
+              <div key={i} className="w-2 h-2 rounded-full bg-emerald-500 animate-bounce" style={{ animationDelay: `${i * 150}ms` }} />
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -1457,206 +1440,181 @@ export default function App() {
   const caloriesRemaining = Math.max(goals.calories - totals.calories, 0);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-800" id="healthtracker_app">
+    <div className="min-h-screen flex flex-col font-sans transition-colors duration-300" style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)' }} id="healthtracker_app">
       {/* HEADER BAR */}
-      <header className="bg-white border-b border-slate-100 px-6 py-4 sticky top-0 z-40 shadow-sm" id="main_header">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 px-6 py-3 transition-all duration-300" style={{ background: 'var(--navbar-bg)', backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)', borderBottom: '1px solid var(--border-secondary)' }} id="main_header">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-center space-x-3">
-            <div className="bg-emerald-500 text-white p-2.5 rounded-2xl shadow-md shadow-emerald-500/20">
-              <Apple className="w-6 h-6 animate-pulse" />
+            <div className="relative">
+              <div className="bg-gradient-to-br from-emerald-400 to-emerald-600 text-white p-2.5 rounded-2xl shadow-lg shadow-emerald-500/25 btn-magnetic">
+                <Activity className="w-6 h-6" />
+              </div>
+              <span className="absolute -top-1 -right-1 w-3 h-3 bg-emerald-400 rounded-full animate-ping opacity-75" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900">HealthTracker</h1>
-              <p className="text-xs text-slate-500">AI-Powered Nutrition & Hydration Companion</p>
+              <h1 className="text-xl font-black tracking-tight" style={{ color: 'var(--text-primary)' }}>HealthTracker<span className="text-emerald-500">AI</span></h1>
+              <p className="text-[10px] font-semibold" style={{ color: 'var(--text-muted)' }}>Nutrition & Wellness Companion</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Database status indicator badge */}
-            <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-slate-100 text-xs font-semibold text-slate-600 border border-slate-200">
-              <Database className="w-3.5 h-3.5 text-slate-500" />
-              <span>Db: {dbStatus.database === 'mongodb_atlas' ? 'MongoDB Atlas' : 'Local File Store'}</span>
-              <span className={`w-2 h-2 rounded-full ${dbStatus.database === 'mongodb_atlas' ? 'bg-green-500' : 'bg-amber-400 animate-ping'}`} />
+            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors" style={{ backgroundColor: 'var(--bg-tertiary)', borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}>
+              <Database className="w-3 h-3" />
+              <span>{dbStatus.database === 'mongodb_atlas' ? 'Atlas' : 'Local'}</span>
+              <span className={`w-1.5 h-1.5 rounded-full ${dbStatus.database === 'mongodb_atlas' ? 'bg-green-500' : 'bg-amber-400 animate-ping'}`} />
             </div>
 
-            {/* Gemini Status badge */}
-            <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-emerald-50/60 text-xs font-semibold text-emerald-700 border border-emerald-100">
-              <Sparkles className="w-3.5 h-3.5 text-emerald-500 animate-spin" style={{ animationDuration: '6s' }} />
-              <span>Gemini AI: {dbStatus.geminiActive ? 'Ready' : 'Not Configured'}</span>
-              <span className={`w-2 h-2 rounded-full ${dbStatus.geminiActive ? 'bg-green-500' : 'bg-red-500'}`} />
+            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border" style={{ backgroundColor: 'var(--accent-light)', borderColor: 'var(--accent-glow)', color: 'var(--accent)' }}>
+              <Sparkles className="w-3 h-3 animate-spin" style={{ animationDuration: '6s' }} />
+              <span>Gemini {dbStatus.geminiActive ? 'On' : 'Off'}</span>
+              <span className={`w-1.5 h-1.5 rounded-full ${dbStatus.geminiActive ? 'bg-green-500' : 'bg-red-500'}`} />
             </div>
 
-            {/* Groq Status badge */}
-            <div className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${dbStatus.groqActive ? 'bg-indigo-50/60 text-indigo-700 border-indigo-100' : 'bg-slate-50 text-slate-500 border-slate-200'}`}>
-              <Sparkles className={`w-3.5 h-3.5 text-indigo-500 ${dbStatus.groqActive ? 'animate-pulse' : ''}`} />
-              <span>Groq AI: {dbStatus.groqActive ? 'Ready' : 'Not Configured'}</span>
-              <span className={`w-2 h-2 rounded-full ${dbStatus.groqActive ? 'bg-green-500' : 'bg-slate-300'}`} />
-            </div>
+            {/* Dark mode toggle */}
+            <button
+              onClick={() => setDarkMode(!darkMode)}
+              className="p-2 rounded-xl border transition-all duration-300 btn-magnetic"
+              style={{ backgroundColor: 'var(--bg-tertiary)', borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}
+              title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+            </button>
 
             <button
               onClick={handleRefresh}
               disabled={loading}
-              className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-slate-100 rounded-xl transition duration-150"
+              className="p-2 rounded-xl border transition-all duration-300 btn-magnetic"
+              style={{ backgroundColor: 'var(--bg-tertiary)', borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}
               title="Sync Database"
             >
-              <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin text-emerald-500' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-emerald-500' : ''}`} />
             </button>
           </div>
         </div>
       </header>
 
       {/* TOP TABS NAVBAR STYLE */}
-      <div className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm" id="top_tabs_navbar">
+      <div className="sticky z-30 border-b transition-colors duration-300" style={{ top: '57px', background: 'var(--navbar-bg)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)', borderColor: 'var(--border-primary)' }} id="top_tabs_navbar">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           <div className="flex items-center justify-between">
-            <div className="flex space-x-1 overflow-x-auto py-3 no-scrollbar scroll-smooth flex-grow min-w-0 mr-4">
-              <button
-                onClick={() => setActiveTab('dashboard')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition text-xs sm:text-sm whitespace-nowrap ${
-                  activeTab === 'dashboard'
-                    ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Activity className="w-4 h-4" />
-                <span>Dashboard</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setActiveTab('scanner');
-                  setScanResult(null);
-                }}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition text-xs sm:text-sm whitespace-nowrap ${
-                  activeTab === 'scanner'
-                    ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Camera className="w-4 h-4" />
-                <span>Plate Scanner</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('text-analysis')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition text-xs sm:text-sm whitespace-nowrap ${
-                  activeTab === 'text-analysis'
-                    ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Text Logger</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('meal-plan')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition text-xs sm:text-sm whitespace-nowrap ${
-                  activeTab === 'meal-plan'
-                    ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Calendar className="w-4 h-4" />
-                <span className="flex items-center gap-1">
-                  7-Day Plan
-                  <span className="bg-orange-500 text-white text-[8px] px-1.5 py-0.5 rounded-full uppercase font-extrabold tracking-wider animate-pulse">Pro</span>
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('analytics')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition text-xs sm:text-sm whitespace-nowrap ${
-                  activeTab === 'analytics'
-                    ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <BarChart2 className="w-4 h-4" />
-                <span>Trends</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('history')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition text-xs sm:text-sm whitespace-nowrap ${
-                  activeTab === 'history'
-                    ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <History className="w-4 h-4" />
-                <span>History</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('settings')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition text-xs sm:text-sm whitespace-nowrap ${
-                  activeTab === 'settings'
-                    ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <Settings className="w-4 h-4" />
-                <span>Settings</span>
-              </button>
+            <div className="flex space-x-1 overflow-x-auto py-2 no-scrollbar scroll-smooth flex-grow min-w-0 mr-4">
+              {[
+                { id: 'dashboard', icon: Activity, label: 'Dashboard' },
+                { id: 'scanner', icon: Camera, label: 'Plate Scanner', onClick: () => setScanResult(null) },
+                { id: 'text-analysis', icon: Sparkles, label: 'Text Logger' },
+                { id: 'meal-plan', icon: Calendar, label: '7-Day Plan', badge: 'Pro' },
+                { id: 'analytics', icon: BarChart2, label: 'Trends' },
+                { id: 'history', icon: History, label: 'History' },
+                { id: 'settings', icon: Settings, label: 'Settings' },
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => { setActiveTab(tab.id as any); tab.onClick?.(); }}
+                  className={`flex items-center space-x-2 px-4 py-2 rounded-xl font-bold transition-all duration-200 text-xs sm:text-sm whitespace-nowrap btn-magnetic ${
+                    activeTab === tab.id
+                      ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/20'
+                      : 'hover:bg-emerald-500/10 hover:text-emerald-500'
+                  }`}
+                  style={activeTab !== tab.id ? { color: 'var(--text-secondary)' } : {}}
+                >
+                  <tab.icon className="w-4 h-4" />
+                  <span className="flex items-center gap-1">
+                    {tab.label}
+                    {tab.badge && <span className="bg-orange-500 text-white text-[8px] px-1.5 py-0.5 rounded-full uppercase font-extrabold tracking-wider animate-pulse">{tab.badge}</span>}
+                  </span>
+                </button>
+              ))}
             </div>
 
-            {/* Premium Indicator / Upgrade Button */}
+            {/* Premium Indicator / Upgrade Button + Dark Mode */}
             <div className="flex items-center shrink-0 gap-1 sm:gap-2">
               {userPremium ? (
-                <span className="bg-amber-100 text-amber-800 text-[10px] sm:text-xs px-2.5 py-1.5 rounded-xl font-black flex items-center gap-1 border border-amber-200">
-                  <span>👑</span>
-                  <span className="hidden min-[400px]:inline">Pro</span>
+                <span className="bg-gradient-to-r from-amber-400 to-orange-400 text-white text-[10px] sm:text-xs px-3 py-1.5 rounded-xl font-black flex items-center gap-1 shadow-md shadow-amber-400/20">
+                  <Crown className="w-3 h-3 fill-white" />
+                  <span className="hidden min-[400px]:inline">Pro Active</span>
                 </span>
               ) : (
                 <button
                   onClick={() => setShowPremiumModal(true)}
-                  className="bg-gradient-to-r from-amber-500 to-orange-500 text-white text-[10px] sm:text-xs px-2 sm:px-3 py-1.5 rounded-xl font-extrabold flex items-center gap-1 shadow-md shadow-orange-500/15 cursor-pointer hover:from-amber-600 whitespace-nowrap"
+                  className="bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white text-[10px] sm:text-xs px-2 sm:px-3 py-1.5 rounded-xl font-extrabold flex items-center gap-1 shadow-md shadow-orange-500/20 cursor-pointer whitespace-nowrap btn-magnetic transition-all"
                 >
-                  <span>👑</span>
+                  <Crown className="w-3 h-3 fill-white" />
                   <span className="hidden min-[400px]:inline">Go Pro</span>
                 </button>
               )}
 
               <button
                 onClick={handleLogout}
-                className="p-1.5 hover:bg-rose-50 text-rose-500 hover:text-rose-600 rounded-xl transition font-bold text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="p-1.5 rounded-xl transition font-bold text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap hover:bg-rose-500/10"
+                style={{ color: 'var(--text-muted)' }}
                 title="Sign Out"
               >
-                <LogOut className="w-4 h-4" />
-                <span className="hidden sm:inline">Sign Out</span>
+                <LogOut className="w-4 h-4 text-rose-500" />
+                <span className="hidden sm:inline text-rose-500">Sign Out</span>
               </button>
             </div>
           </div>
         </div>
       </div>
 
+
       {/* CORE FRAMEWORK FULL WIDTH MAIN */}
       <main className="flex-grow max-w-7xl w-full mx-auto p-4 md:p-6" id="main_content_area">
-        <section className="w-full flex flex-col space-y-6 animate-fade-in" id="dashboard_panel">
+        <section className="w-full flex flex-col space-y-6" id="dashboard_panel">
           
           {/* 1. TODAY'S DASHBOARD & WATER LOGS */}
           {activeTab === 'dashboard' && (
-            <div className="space-y-6 animate-fade-in">
+            <div className="space-y-6 animate-fade-in-up">
               
               {/* STREAK & WELCOME BANNER */}
-              <div className="bg-slate-900 text-white rounded-3xl p-6 relative overflow-hidden shadow-xl" id="dashboard_welcome_banner">
-                <div className="absolute right-0 bottom-0 opacity-10 transform translate-x-10 translate-y-10 scale-150">
-                  <Apple className="w-48 h-48" />
+              <div className="relative overflow-hidden rounded-3xl p-6 shadow-xl" id="dashboard_welcome_banner" style={{ background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 40%, #064e3b 100%)' }}>
+                {/* Floating animated SVGs */}
+                <div className="absolute inset-0 overflow-hidden pointer-events-none">
+                  <svg className="absolute right-6 top-4 w-20 h-20 opacity-10 svg-float-1" viewBox="0 0 80 80" fill="none">
+                    <path d="M40 10 C28 22 14 28 14 42 C14 56 26 68 40 68 C54 68 66 56 66 42 C66 28 52 22 40 10Z" fill="#10b981"/>
+                  </svg>
+                  <svg className="absolute left-8 bottom-4 w-14 h-14 opacity-8 svg-float-2" viewBox="0 0 60 60">
+                    <circle cx="30" cy="30" r="26" stroke="#f59e0b" strokeWidth="2" fill="none"/>
+                    <circle cx="30" cy="30" r="16" fill="#f59e0b" opacity="0.3"/>
+                  </svg>
+                  <svg className="absolute right-32 bottom-2 w-10 h-10 opacity-10 svg-float-3" viewBox="0 0 50 50">
+                    <path d="M25 5 L31 19 L47 19 L34 29 L39 44 L25 35 L11 44 L16 29 L3 19 L19 19 Z" fill="#3b82f6" opacity="0.5"/>
+                  </svg>
+                  <div className="absolute top-0 right-0 w-80 h-80 rounded-full opacity-5" style={{ background: 'radial-gradient(circle, #10b981 0%, transparent 70%)', transform: 'translate(30%, -30%)' }} />
                 </div>
+
                 <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-                  <div>
-                    <span className="bg-emerald-500/20 text-emerald-300 text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider">
+                  <div className="animate-fade-in-left">
+                    <span className="bg-emerald-500/20 text-emerald-300 text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider inline-flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
                       Welcome back, {dashboard?.user?.name || 'Guest'}
                     </span>
-                    <h2 className="text-3xl font-extrabold mt-2 tracking-tight">Fuel Your Body Intelligently</h2>
+                    <h2 className="text-3xl font-extrabold mt-2 tracking-tight text-white">Fuel Your Body <span style={{ background: 'linear-gradient(135deg, #34d399, #10b981)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', backgroundClip: 'text' }}>Intelligently</span></h2>
                     <p className="text-slate-300 text-sm mt-1">Upload plate pictures or log manual water to hit your goals today!</p>
+                    <div className="flex items-center gap-3 mt-3">
+                      <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                        <Flame className="w-3.5 h-3.5 text-orange-400" />
+                        <span>{totals.calories} kcal today</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                        <Droplet className="w-3.5 h-3.5 text-blue-400" />
+                        <span>{totals.water} ml hydrated</span>
+                      </div>
+                    </div>
                   </div>
-                  <div className="bg-white/10 backdrop-blur-md rounded-2xl px-5 py-4 flex items-center space-x-4 border border-white/10 shadow-lg">
-                    <span className="text-4xl">🔥</span>
+                  <div className="glass rounded-2xl px-5 py-4 flex items-center space-x-4 border border-white/10 shadow-lg animate-fade-in-right">
+                    <div className="relative">
+                      <span className="text-4xl">🔥</span>
+                      <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-orange-400 rounded-full animate-ping" />
+                    </div>
                     <div>
-                      <div className="text-2xl font-bold">{dashboard?.streak || 0} Days</div>
+                      <div className="text-2xl font-bold text-white">{dashboard?.streak || 0} Days</div>
                       <div className="text-xs text-slate-300 font-semibold uppercase tracking-wider">Logging Streak</div>
+                      <div className="flex gap-1 mt-1">
+                        {Array.from({ length: Math.min(dashboard?.streak || 0, 7) }).map((_, i) => (
+                          <div key={i} className="w-2 h-2 rounded-full bg-emerald-400" style={{ opacity: 0.5 + (i / 7) * 0.5 }} />
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1666,7 +1624,7 @@ export default function App() {
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
                 
                 {/* CALORIE RINGS (8 columns) */}
-                <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 md:col-span-7 flex flex-col md:flex-row items-center gap-6" id="calorie_meter">
+                <div className="rounded-3xl p-6 shadow-md border md:col-span-7 flex flex-col md:flex-row items-center gap-6 scroll-reveal transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="calorie_meter">
                   {/* Circular Calorie Progress Widget */}
                   <div className="relative w-40 h-40 shrink-0">
                     <svg className="w-full h-full transform -rotate-90">
@@ -1674,15 +1632,15 @@ export default function App() {
                         cx="80"
                         cy="80"
                         r="68"
-                        className="stroke-slate-100"
                         strokeWidth="14"
                         fill="transparent"
+                        style={{ stroke: 'var(--bg-tertiary)' }}
                       />
                       <circle
                         cx="80"
                         cy="80"
                         r="68"
-                        className="stroke-emerald-500 transition-all duration-700 ease-out"
+                        className="stroke-emerald-500 progress-ring-circle"
                         strokeWidth="14"
                         fill="transparent"
                         strokeDasharray={427}
@@ -1692,28 +1650,28 @@ export default function App() {
                     </svg>
                     <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                       <Flame className="w-6 h-6 text-orange-500 animate-bounce" />
-                      <span className="text-2xl font-extrabold tracking-tight mt-1">{totals.calories}</span>
-                      <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">kcal consumed</span>
+                      <span className="text-2xl font-extrabold tracking-tight mt-1" style={{ color: 'var(--text-primary)' }}>{totals.calories}</span>
+                      <span className="text-[10px] uppercase font-bold tracking-wider" style={{ color: 'var(--text-muted)' }}>kcal consumed</span>
                     </div>
                   </div>
 
                   {/* Summary labels */}
                   <div className="flex-grow space-y-3 w-full">
                     <div>
-                      <h3 className="text-slate-400 text-xs font-bold uppercase tracking-wider">Daily Calorie Target</h3>
-                      <p className="text-3xl font-extrabold text-slate-900 mt-1">{goals.calories} <span className="text-sm font-medium text-slate-400">kcal</span></p>
+                      <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>Daily Calorie Target</h3>
+                      <p className="text-3xl font-extrabold mt-1" style={{ color: 'var(--text-primary)' }}>{goals.calories} <span className="text-sm font-medium" style={{ color: 'var(--text-muted)' }}>kcal</span></p>
                     </div>
                     
-                    <div className="h-px bg-slate-100" />
+                    <div className="h-px" style={{ backgroundColor: 'var(--border-secondary)' }} />
 
                     <div className="flex justify-between items-center text-sm">
                       <div>
-                        <div className="text-slate-500 text-xs font-medium">Remaining</div>
-                        <div className="text-lg font-bold text-slate-900 mt-0.5">{caloriesRemaining} kcal</div>
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Remaining</div>
+                        <div className="text-lg font-bold mt-0.5" style={{ color: 'var(--text-primary)' }}>{caloriesRemaining} kcal</div>
                       </div>
                       <div className="text-right">
-                        <div className="text-slate-500 text-xs font-medium">Logged Today</div>
-                        <div className="text-lg font-bold text-emerald-600 mt-0.5">{dashboard?.mealsCountToday || 0} meals</div>
+                        <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Logged Today</div>
+                        <div className="text-lg font-bold text-emerald-500 mt-0.5">{dashboard?.mealsCountToday || 0} meals</div>
                       </div>
                     </div>
                   </div>
@@ -1783,19 +1741,20 @@ export default function App() {
               </div>
 
               {/* QUICK AI TEXT LOG ACTION CARD */}
-              <div className="bg-gradient-to-r from-emerald-50 to-teal-50/50 border border-emerald-100 rounded-3xl p-5 flex flex-col md:flex-row items-center justify-between gap-4">
+              <div className="rounded-3xl p-5 flex flex-col md:flex-row items-center justify-between gap-4 scroll-reveal transition-all duration-300" style={{ background: 'linear-gradient(135deg, var(--accent-light) 0%, var(--bg-tertiary) 100%)', border: '1px solid var(--accent-glow)' }}>
                 <div className="flex items-center space-x-3 text-left">
-                  <div className="bg-emerald-500 text-white p-2.5 rounded-2xl shrink-0">
-                    <Sparkles className="w-5 h-5 animate-pulse" />
+                  <div className="bg-gradient-to-br from-emerald-400 to-emerald-600 text-white p-2.5 rounded-2xl shrink-0 shadow-md shadow-emerald-500/20">
+                    <Sparkles className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="font-extrabold text-slate-900 text-sm">Quick Add: Try AI Natural Text Parser</h4>
-                    <p className="text-xs text-slate-500 mt-0.5">Simply type or paste plain-text like "100 grams chana raw & 2 boiled eggs" to analyze and log instantly.</p>
+                    <h4 className="font-extrabold text-sm" style={{ color: 'var(--text-primary)' }}>Quick Add: Try AI Natural Text Parser</h4>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>Simply type or paste plain-text like "100 grams chana raw & 2 boiled eggs" to analyze and log instantly.</p>
                   </div>
                 </div>
                 <button
                   onClick={() => setActiveTab('text-analysis')}
-                  className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1.5 shadow-md cursor-pointer"
+                  className="px-5 py-2.5 text-white rounded-xl text-xs font-bold shrink-0 transition-all btn-magnetic flex items-center gap-1.5 shadow-md cursor-pointer"
+                  style={{ background: 'linear-gradient(135deg, #1e293b, #0f172a)' }}
                 >
                   <span>Open Text Log</span>
                   <Plus className="w-3.5 h-3.5" />
@@ -1803,63 +1762,52 @@ export default function App() {
               </div>
 
               {/* THREE MACRONUTRIENT PROGRESS SLIDERS */}
-              <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100" id="macro_sliders">
-                <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider mb-4 border-b border-slate-50 pb-2">Macro Breakdown Progress</h3>
+              <div className="rounded-3xl p-6 shadow-md border scroll-reveal transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="macro_sliders">
+                <h3 className="text-sm font-bold uppercase tracking-wider mb-5 pb-3 border-b flex items-center gap-2" style={{ color: 'var(--text-primary)', borderColor: 'var(--border-secondary)' }}>
+                  <TrendingUp className="w-4 h-4 text-emerald-500" />
+                  Macro Breakdown Progress
+                </h3>
                 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {/* Protein */}
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                        Protein
-                      </span>
-                      <span className="text-slate-500 font-semibold">{totals.protein}g / {goals.protein}g ({pctProt}%)</span>
+                  {[
+                    { label: 'Protein', color: 'from-emerald-400 to-emerald-600', pct: pctProt, val: totals.protein, goal: goals.protein },
+                    { label: 'Carbohydrates', color: 'from-amber-400 to-amber-600', pct: pctCarb, val: totals.carbs, goal: goals.carbs },
+                    { label: 'Fat', color: 'from-rose-400 to-rose-600', pct: pctFat, val: totals.fat, goal: goals.fat },
+                  ].map(macro => (
+                    <div key={macro.label} className="space-y-2 group">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                          <span className={`w-2.5 h-2.5 rounded-full bg-gradient-to-br ${macro.color} group-hover:scale-125 transition-transform`} />
+                          {macro.label}
+                        </span>
+                        <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          {macro.val}g / {macro.goal}g
+                        </span>
+                      </div>
+                      <div className="w-full h-3 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-tertiary)' }}>
+                        <div
+                          className={`h-full rounded-full macro-bar-fill bg-gradient-to-r ${macro.color} shadow-sm transition-all duration-1000`}
+                          data-pct={macro.pct}
+                          style={{ width: `${macro.pct}%` }}
+                        />
+                      </div>
+                      <div className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {macro.goal - macro.val > 0 ? `${macro.goal - macro.val}g remaining` : '🎯 Goal reached!'}
+                      </div>
                     </div>
-                    <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-emerald-500 transition-all duration-700" style={{ width: `${pctProt}%` }} />
-                    </div>
-                  </div>
-
-                  {/* Carbs */}
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                        Carbohydrates
-                      </span>
-                      <span className="text-slate-500 font-semibold">{totals.carbs}g / {goals.carbs}g ({pctCarb}%)</span>
-                    </div>
-                    <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-amber-500 transition-all duration-700" style={{ width: `${pctCarb}%` }} />
-                    </div>
-                  </div>
-
-                  {/* Fat */}
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                        Fat
-                      </span>
-                      <span className="text-slate-500 font-semibold">{totals.fat}g / {goals.fat}g ({pctFat}%)</span>
-                    </div>
-                    <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full bg-rose-500 transition-all duration-700" style={{ width: `${pctFat}%` }} />
-                    </div>
-                  </div>
+                  ))}
                 </div>
               </div>
 
               {/* BMI, WEIGHT GOALS & STEP TRACKER SECTION */}
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
                 {/* BMI & Profile Card (7 columns) */}
-                <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 md:col-span-7 flex flex-col space-y-4 animate-fade-in" id="bmi_weight_card">
-                  <div className="flex justify-between items-center pb-2 border-b border-slate-50">
-                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                <div className="rounded-3xl p-6 shadow-md border md:col-span-7 flex flex-col space-y-4 scroll-reveal transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="bmi_weight_card">
+                  <div className="flex justify-between items-center pb-2 border-b" style={{ borderColor: 'var(--border-secondary)' }}>
+                    <h3 className="text-sm font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
                       <span>📊</span> Body Composition & Weight Goals
                     </h3>
-                    <span className="text-[10px] bg-emerald-50 text-emerald-700 font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wider" style={{ backgroundColor: 'var(--accent-light)', color: 'var(--accent)' }}>
                       {objective === 'maintain_recomp' ? 'Muscle Recomp' : objective === 'lose_weight' ? 'Fat Loss' : 'Clean Bulk'}
                     </span>
                   </div>
@@ -2041,7 +1989,7 @@ export default function App() {
                 </div>
 
                 {/* Daily Steps Tracker (5 columns) */}
-                <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 md:col-span-5 flex flex-col items-center justify-between" id="steps_tracker_card">
+                <div className="rounded-3xl p-6 shadow-md border md:col-span-5 flex flex-col items-center justify-between scroll-reveal delay-200 transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="steps_tracker_card">
                   <div className="w-full flex justify-between items-center border-b border-slate-50 pb-3">
                     <span className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
                       <span>🚶</span> Step Counter & Cardio Goal
@@ -2144,7 +2092,7 @@ export default function App() {
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
                 
                 {/* Daily Meal history logged today (7 columns) */}
-                <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 md:col-span-7 flex flex-col space-y-4" id="recent_today_meals">
+                <div className="rounded-3xl p-6 shadow-md border md:col-span-7 flex flex-col space-y-4 scroll-reveal transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="recent_today_meals">
                   <div className="flex justify-between items-center pb-2 border-b border-slate-50">
                     <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Logged Meals Today</h3>
                     <button
@@ -2224,7 +2172,7 @@ export default function App() {
                 </div>
 
                 {/* Today's Water entries logged list (5 columns) */}
-                <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 md:col-span-5 flex flex-col space-y-4" id="recent_today_water">
+                <div className="rounded-3xl p-6 shadow-md border md:col-span-5 flex flex-col space-y-4 scroll-reveal delay-200 transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="recent_today_water">
                   <div className="flex justify-between items-center pb-2 border-b border-slate-50">
                     <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Water Log</h3>
                     <span className="text-xs text-slate-400 font-semibold">{waterLogs.filter(w => w.loggedAt.substring(0, 10) === new Date().toISOString().substring(0, 10)).length} times today</span>
@@ -2289,7 +2237,7 @@ export default function App() {
 
           {/* 2. AI MEAL SCANNER PANEL */}
           {activeTab === 'scanner' && (
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 space-y-6 animate-fade-in" id="scanner_view">
+            <div className="rounded-3xl p-6 shadow-md border space-y-6 animate-fade-in-up transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="scanner_view">
               <div className="border-b border-slate-100 pb-3 flex justify-between items-center">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
@@ -2654,7 +2602,7 @@ export default function App() {
 
           {/* 3. AI NATURAL TEXT LOGGER PANEL */}
           {activeTab === 'text-analysis' && (
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 space-y-6 animate-fade-in" id="text_analyzer_view">
+            <div className="rounded-3xl p-6 shadow-md border space-y-6 animate-fade-in-up transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="text_analyzer_view">
               <div className="border-b border-slate-100 pb-3">
                 <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
                   <Sparkles className="w-5 h-5 text-emerald-500" />
@@ -2836,7 +2784,7 @@ export default function App() {
 
           {/* 4. NUTRITION TRENDS (CUSTOM SVG CHARTS) */}
           {activeTab === 'analytics' && (
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 space-y-6 animate-fade-in" id="analytics_view">
+            <div className="rounded-3xl p-6 shadow-md border space-y-6 animate-fade-in-up transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="analytics_view">
               <div className="border-b border-slate-100 pb-3 flex justify-between items-center flex-wrap gap-4">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
@@ -3010,7 +2958,7 @@ export default function App() {
 
           {/* 4. HISTORY LOG LIST VIEW */}
           {activeTab === 'history' && (
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 space-y-6 animate-fade-in" id="history_view">
+            <div className="rounded-3xl p-6 shadow-md border space-y-6 animate-fade-in-up transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="history_view">
               <div className="border-b border-slate-100 pb-3 flex justify-between items-center">
                 <div>
                   <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
@@ -3360,7 +3308,7 @@ export default function App() {
 
           {/* 5. SETTINGS & GOALS SETTING PANEL */}
           {activeTab === 'settings' && (
-            <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-100 space-y-6 animate-fade-in" id="settings_view">
+            <div className="rounded-3xl p-6 shadow-md border space-y-6 animate-fade-in-up transition-colors duration-300" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-primary)' }} id="settings_view">
               <div className="border-b border-slate-100 pb-3">
                 <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
                   <Settings className="w-5 h-5 text-emerald-500" />
@@ -3542,7 +3490,7 @@ export default function App() {
       <RazorpaySandboxModal
         isOpen={showPremiumModal}
         onClose={() => setShowPremiumModal(false)}
-        userEmail={userSession?.email}
+        userEmail={clerkUser?.primaryEmailAddress?.emailAddress}
         onSuccess={handleCompletePremiumPayment}
       />
     </div>
@@ -3846,19 +3794,19 @@ export function RazorpaySandboxModal({ isOpen, onClose, userEmail, onSuccess }: 
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" id="razorpay_modal_wrapper">
-      <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl border border-slate-100 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row h-auto md:h-[620px] max-h-[95vh] text-left animate-fade-in font-sans" id="razorpay_modal_content">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ backgroundColor: 'var(--modal-overlay)', backdropFilter: 'blur(8px)' }} id="razorpay_modal_wrapper">
+      <div className="w-full max-w-2xl shadow-2xl overflow-y-auto md:overflow-hidden flex flex-col md:flex-row h-auto md:h-[640px] max-h-[95vh] text-left payment-modal-enter font-sans rounded-3xl" style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-primary)' }} id="razorpay_modal_content">
         
-        {/* LEFT PANEL: Branding & Navigation */}
-        <div className="bg-slate-950 text-white p-5 md:p-6 md:w-[240px] flex flex-col shrink-0 justify-between gap-4" id="razorpay_left_sidebar">
+        {/* LEFT PANEL: Premium Dark Gradient Branding */}
+        <div className="p-5 md:p-6 md:w-[250px] flex flex-col shrink-0 justify-between gap-4" style={{ background: 'linear-gradient(160deg, #0f172a, #1e293b, #064e3b)', borderRight: '1px solid rgba(255,255,255,0.06)' }} id="razorpay_left_sidebar">
           <div className="space-y-6">
             {/* Header */}
             <div className="flex items-center space-x-2">
-              <div className="bg-emerald-500 text-white p-1.5 rounded-lg shadow-sm">
-                <Apple className="w-4 h-4" />
+              <div className="bg-gradient-to-br from-emerald-400 to-emerald-600 text-white p-1.5 rounded-lg shadow-md shadow-emerald-500/20">
+                <Activity className="w-4 h-4" />
               </div>
               <div>
-                <span className="text-xs font-black tracking-tight block">HealthTracker</span>
+                <span className="text-xs font-black tracking-tight block text-white">HealthTracker<span className="text-emerald-400">AI</span></span>
                 <span className="text-[9px] text-emerald-400 font-extrabold block">PRO UPGRADE</span>
               </div>
             </div>
@@ -3945,15 +3893,15 @@ export function RazorpaySandboxModal({ isOpen, onClose, userEmail, onSuccess }: 
         </div>
 
         {/* RIGHT PANEL: Dynamic View Content */}
-        <div className="flex-grow p-6 flex flex-col justify-between overflow-y-auto" id="razorpay_right_panel">
+        <div className="flex-grow p-6 flex flex-col justify-between overflow-y-auto" id="razorpay_right_panel" style={{ backgroundColor: 'var(--bg-primary)' }}>
           
           {/* Header Close & Sandbox Alert */}
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4 shrink-0">
+          <div className="flex items-center justify-between pb-3 mb-4 shrink-0 border-b" style={{ borderColor: 'var(--border-secondary)' }}>
             <div>
-              <span className="text-[9px] bg-amber-50 text-amber-700 font-extrabold px-2.5 py-0.5 rounded-full uppercase tracking-wider border border-amber-200">
+              <span className="text-[9px] font-extrabold px-2.5 py-0.5 rounded-full uppercase tracking-wider border" style={{ backgroundColor: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b', borderColor: 'rgba(245, 158, 11, 0.2)' }}>
                 ⚠️ Razorpay Sandbox Simulator
               </span>
-              <h3 className="text-sm font-black text-slate-800 mt-1.5">
+              <h3 className="text-sm font-black mt-1.5" style={{ color: 'var(--text-primary)' }}>
                 {status === 'idle' && `Paying ₹499 via ${method.toUpperCase()}`}
                 {status === 'processing' && 'Authorizing Payment Node...'}
                 {status === 'otp' && '3D Secure Bank Verification'}
@@ -3966,7 +3914,8 @@ export function RazorpaySandboxModal({ isOpen, onClose, userEmail, onSuccess }: 
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-slate-600 transition cursor-pointer"
+              className="p-1.5 rounded-lg transition-colors cursor-pointer"
+              style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-tertiary)' }}
               title="Close"
             >
               <X className="w-4 h-4" />
@@ -3985,18 +3934,18 @@ export function RazorpaySandboxModal({ isOpen, onClose, userEmail, onSuccess }: 
                 )}
 
                 {/* PROMINENT REAL RAZORPAY GATEWAY TRIGGER */}
-                <div className="bg-gradient-to-br from-emerald-500 to-teal-600 rounded-2xl p-4 text-white space-y-3 shadow-md shadow-emerald-500/10">
+                <div className="rounded-2xl p-4 text-white space-y-3 shadow-lg btn-magnetic border border-white/10" style={{ background: 'linear-gradient(135deg, #10b981 0%, #047857 100%)' }}>
                   <div className="flex items-center justify-between">
                     <div className="flex items-center space-x-2">
-                      <div className="bg-white/20 p-1.5 rounded-lg">
+                      <div className="bg-black/20 p-1.5 rounded-lg">
                         <Zap className="w-4 h-4 text-amber-300 fill-amber-300 animate-pulse" />
                       </div>
                       <div>
-                        <h4 className="text-xs font-black tracking-tight">Real Razorpay Checkout</h4>
+                        <h4 className="text-xs font-black tracking-tight text-white">Real Razorpay Checkout</h4>
                         <span className="text-[9px] text-emerald-100 font-bold block">TEST MODE CREDENTIALS INSTALLED</span>
                       </div>
                     </div>
-                    <span className="text-[9px] bg-white/20 px-2.5 py-0.5 rounded-full font-extrabold uppercase tracking-wide">
+                    <span className="text-[9px] bg-black/20 px-2.5 py-0.5 rounded-full font-extrabold uppercase tracking-wide border border-white/10 text-white">
                       Recommended
                     </span>
                   </div>
@@ -4006,7 +3955,7 @@ export function RazorpaySandboxModal({ isOpen, onClose, userEmail, onSuccess }: 
                   <button
                     type="button"
                     onClick={handleLaunchRealRazorpay}
-                    className="w-full py-2.5 bg-white hover:bg-emerald-50 text-emerald-600 font-extrabold text-xs rounded-xl shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5"
+                    className="w-full py-2.5 bg-slate-900 hover:bg-black text-white font-extrabold text-xs rounded-xl shadow-md transition cursor-pointer flex items-center justify-center gap-1.5 border border-slate-700 hover:border-slate-500"
                   >
                     <span>⚡ Launch Real Razorpay Client Overlay</span>
                     <ChevronRight className="w-4 h-4" />
@@ -4014,15 +3963,15 @@ export function RazorpaySandboxModal({ isOpen, onClose, userEmail, onSuccess }: 
                 </div>
 
                 <div className="flex items-center my-1 shrink-0">
-                  <div className="border-t border-slate-200 flex-grow"></div>
-                  <span className="px-3 text-[9px] font-bold text-slate-400 uppercase tracking-wider">Or Use Local Simulator</span>
-                  <div className="border-t border-slate-200 flex-grow"></div>
+                  <div className="border-t flex-grow" style={{ borderColor: 'var(--border-secondary)' }}></div>
+                  <span className="px-3 text-[9px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>Or Use Local Simulator</span>
+                  <div className="border-t flex-grow" style={{ borderColor: 'var(--border-secondary)' }}></div>
                 </div>
 
                 {/* CARD FORM */}
                 {method === 'card' && (
                   <div className="space-y-3">
-                    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
+                    <div className="border rounded-2xl p-3.5 space-y-2 transition-colors" style={{ backgroundColor: 'var(--bg-tertiary)', borderColor: 'var(--border-primary)' }}>
                       <div className="flex justify-between items-center">
                         <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Simulated test card</span>
                         <button

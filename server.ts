@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import mongoose, { Schema } from 'mongoose';
 import { GoogleGenAI, Type } from '@google/genai';
 import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
+import { clerkMiddleware, getAuth, clerkClient } from '@clerk/express';
 
 // Load environment variables
 dotenv.config();
@@ -16,6 +17,7 @@ const __dirname = dirname(__filename);
 
 const app = express();
 app.use(express.json({ limit: '10mb' })); // support large image payloads
+app.use(clerkMiddleware());
 
 // -------------------------------------------------------------
 // DATABASE SETUP (MongoDB with Local JSON Fallback)
@@ -875,114 +877,26 @@ const geminiResponseSchema = {
 // -------------------------------------------------------------
 
 // Helper to extract email from headers or fallback
-function getReqUserEmail(req: express.Request): string {
+async function getReqUserEmail(req: express.Request): Promise<string> {
+  try {
+    const auth = getAuth(req);
+    if (auth && auth.userId) {
+      const user = await clerkClient.users.getUser(auth.userId);
+      if (user && user.primaryEmailAddress) {
+        return user.primaryEmailAddress.emailAddress;
+      }
+    }
+  } catch (err) {
+    console.error('Error fetching Clerk user details:', err);
+  }
   return (req.headers['x-user-email'] as string) || 'dkuarya@gmail.com';
 }
-
-// AUTH: SIGNUP
-app.post('/api/auth/signup', async (req, res) => {
-  try {
-    const { name, email, password } = req.body;
-    if (!email || !password || !name) {
-      return res.status(400).json({ error: 'All fields (name, email, password) are required.' });
-    }
-
-    const emailLower = email.toLowerCase().trim();
-
-    if (useMongo) {
-      const existing = await UserModel.findOne({ email: emailLower });
-      if (existing) {
-        return res.status(400).json({ error: 'User with this email already exists.' });
-      }
-      const user = await UserModel.create({
-        name,
-        email: emailLower,
-        password,
-        goals: DEFAULT_USER.goals
-      });
-      return res.status(201).json({
-        id: user._id.toString(),
-        name: user.name,
-        email: user.email,
-        goals: user.goals
-      });
-    } else {
-      const users = readLocalJson(LOCAL_USERS_FILE, [DEFAULT_USER]);
-      const existing = users.find((u: any) => u.email === emailLower);
-      if (existing) {
-        return res.status(400).json({ error: 'User with this email already exists.' });
-      }
-      const newUser = {
-        id: 'user_' + Math.random().toString(36).substring(2, 11),
-        name,
-        email: emailLower,
-        password,
-        goals: DEFAULT_USER.goals
-      };
-      users.push(newUser);
-      writeLocalJson(LOCAL_USERS_FILE, users);
-      return res.status(201).json({
-        id: newUser.id,
-        name: newUser.name,
-        email: newUser.email,
-        goals: newUser.goals
-      });
-    }
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// AUTH: LOGIN
-app.post('/api/auth/login', async (req, res) => {
-  try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required.' });
-    }
-
-    const emailLower = email.toLowerCase().trim();
-
-    if (useMongo) {
-      const user = await UserModel.findOne({ email: emailLower });
-      if (!user) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-      if (user.password && user.password !== password) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-      return res.json({
-        id: user._id.toString(),
-        name: user.name,
-        email: user.email,
-        goals: user.goals
-      });
-    } else {
-      const users = readLocalJson(LOCAL_USERS_FILE, [DEFAULT_USER]);
-      const user = users.find((u: any) => u.email === emailLower);
-      if (!user) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-      if (user.password && user.password !== password) {
-        return res.status(401).json({ error: 'Invalid email or password.' });
-      }
-      return res.json({
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        goals: user.goals
-      });
-    }
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
 
 // API Status Details
 app.get('/api/status', async (req, res) => {
   const hasGeminiKey = !!process.env.GEMINI_API_KEY;
   const hasGroqKey = !!process.env.GROQ_API_KEY;
-  const userEmail = getReqUserEmail(req);
+  const userEmail = await getReqUserEmail(req);
   res.json({
     status: 'healthy',
     database: useMongo ? 'mongodb_atlas' : 'local_json_files',
@@ -995,7 +909,7 @@ app.get('/api/status', async (req, res) => {
 // GET user goals
 app.get('/api/user', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const user = await dbGetUser(email);
     res.json(user);
   } catch (err: any) {
@@ -1006,7 +920,7 @@ app.get('/api/user', async (req, res) => {
 // UPDATE user goals and details
 app.put('/api/user', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const { name, goals, height, currentWeight, targetWeight, gender, age, activityLevel, objective, isPremium, razorpayPaymentId, mealPlan, stepGoal, dailySteps } = req.body;
     
     const extraFields: any = {};
@@ -1033,7 +947,7 @@ app.put('/api/user', async (req, res) => {
 // VERIFY Razorpay payment (sandbox verification)
 app.post('/api/premium/verify', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const { razorpayPaymentId } = req.body;
     
     if (!razorpayPaymentId) {
@@ -1054,7 +968,7 @@ app.post('/api/premium/verify', async (req, res) => {
 // GENERATE 7-day meal plan based on profile (Gemini primary, Groq fallback, custom rule fallback)
 app.post('/api/meals/generate-plan', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const user = await dbGetUser(email);
 
     const { height, currentWeight, targetWeight, gender, age, activityLevel, objective, goals } = user;
@@ -1227,7 +1141,7 @@ Make sure you include all 7 days (Day 1 to Day 7) in the "days" array. Do not de
 // GET meal history
 app.get('/api/meals', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const meals = await dbGetMeals(email);
     res.json(meals);
   } catch (err: any) {
@@ -1252,7 +1166,7 @@ app.delete('/api/meals/:id', async (req, res) => {
 // ADD meal manually
 app.post('/api/meals/manual', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const { mealType, totalMacros, items, briefReasoning, loggedAt, photoUrl } = req.body;
     if (!mealType || !totalMacros) {
       return res.status(400).json({ error: 'Missing mealType or totalMacros' });
@@ -1544,7 +1458,7 @@ You MUST respond in valid JSON matching this exact schema:
 // GET water logs
 app.get('/api/water', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const logs = await dbGetWaterLogs(email);
     res.json(logs);
   } catch (err: any) {
@@ -1555,7 +1469,7 @@ app.get('/api/water', async (req, res) => {
 // LOG water intake
 app.post('/api/water', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const { amountMl, loggedAt } = req.body;
     if (!amountMl) {
       return res.status(400).json({ error: 'amountMl is required' });
@@ -1585,7 +1499,7 @@ app.delete('/api/water/:id', async (req, res) => {
 // GET aggregated today dashboard metrics
 app.get('/api/dashboard', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const user = await dbGetUser(email);
     const meals = await dbGetMeals(email);
     const waterLogs = await dbGetWaterLogs(email);
@@ -1658,7 +1572,7 @@ app.get('/api/dashboard', async (req, res) => {
 // GET historical analytics data (past 7 days)
 app.get('/api/analytics', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const meals = await dbGetMeals(email);
     const waterLogs = await dbGetWaterLogs(email);
 
@@ -1699,7 +1613,7 @@ app.get('/api/analytics', async (req, res) => {
 // GET Download Data as CSV
 app.get('/api/export', async (req, res) => {
   try {
-    const email = getReqUserEmail(req);
+    const email = await getReqUserEmail(req);
     const meals = await dbGetMeals(email);
     const water = await dbGetWaterLogs(email);
     const user = await dbGetUser(email);

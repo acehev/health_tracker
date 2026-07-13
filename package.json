@@ -13,9 +13,12 @@
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1079.0",
+    "@clerk/clerk-react": "^5.61.8",
+    "@clerk/express": "^2.1.40",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.1.14",
     "@vitejs/plugin-react": "^5.0.4",
+    "animejs": "^3.2.2",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
